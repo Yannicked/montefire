@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Optional, Literal
 import numpy as np
 import yaml
+from pydantic import BaseModel, Field
 
 try:
     import matplotlib
@@ -34,58 +35,166 @@ from scenarios.early_retirement import (
 from utils import BOX3_EXEMPTION_2026, BOX3_RATE, BOX3_FICTITIOUS_RETURN_INVESTMENTS, BOX3_FICTITIOUS_RETURN_CASH
 
 
-@dataclass
-class Config:
-    person: dict
-    household: dict
-    income_growth: dict
-    pension: dict
-    lijfrente: dict
-    aow: dict
-    house: dict
-    investments: dict
-    simulation: dict
-    retirement: dict
-    success_metric: dict
-    scenarios: dict = field(default_factory=dict)
+class PersonConfig(BaseModel):
+    age: int
+    salary: float
+    savings: float
+    pension_accrual_rate: float
+    current_pension: float
+    residence_years: int
+    career_stage: str = "mid_career"
+
+
+class HouseholdConfig(BaseModel):
+    partner_age: Optional[int] = None
+    combined_income: Optional[float] = None
+    fiscal_partner: bool = False
+    allocation_strategy: str = "optimal"
+    children: int = 0
+
+
+class IncomeGrowthConfig(BaseModel):
+    early_career_years: int
+    early_career_growth: float
+    mid_career_growth: float
+    late_career_growth: float
+
+
+class PensionConfig(BaseModel):
+    factor_a_per_year: float = 0.0
+    aow_franchise: float = 17500.0
+    expected_indexation: float = 0.80
+    accrual_rate: float = 0.0
+
+
+class LijfrenteConfig(BaseModel):
+    current_balance: float = 0.0
+    contribution_per_year: float = 0.0
+    contribution_pct_of_salary: float = 0.0
+    reserveringsruimte: float = 0.0
+    growth_rate: float = 0.07
+    payout_option: Literal["tijdelijk", "levenslang", "afkoop"] = "levenslang"
+    payout_start_age: int = 67
+    payout_duration: int = 20
+
+
+class AOWConfig(BaseModel):
+    birth_year: int
+    residence_years: int
+
+
+class HouseConfig(BaseModel):
+    mortgage: float = 0.0
+    woz: float = 0.0
+    origination_year: int = 2023
+    interest_rate: float = 0.04
+    remaining_term: int = 30
+    amortization: str = "annuitair"
+    eigenwoningforfait_rate: float = 0.0035
+    hra_max_deduction_rate: float = 0.3748
+
+
+class InvestmentsConfig(BaseModel):
+    current_balance: float = 0.0
+    stock_allocation: float = 0.7
+    fund: str = "meesman_world"
+    hedged: bool = False
+    stock_return_mean: float = 0.07
+    stock_return_vol: float = 0.15
+    bond_return_mean: float = 0.03
+    bond_return_vol: float = 0.05
+    stock_bond_correlation: float = 0.0
+    contribution_per_year: float = 0.0
+    contribution_pct_of_salary: float = 0.0
+
+
+class GuardrailsConfig(BaseModel):
+    floor: float = 0.8
+    ceiling: float = 1.2
+    max_change: float = 0.1
+
+
+class SimulationConfig(BaseModel):
+    mode: Literal["stochastic", "historical", "both"] = "stochastic"
+    n_iterations: int = 1000
+    stock_bond_correlation: float = 0.0
+    stock_inflation_correlation: float = -0.2
+    return_distribution: Literal["lognormal", "historical"] = "lognormal"
+    box3_exemption: float = 59357.0
+    box3_rate: float = 0.36
+
+
+class RetirementConfig(BaseModel):
+    retirement_age: int = 65
+    life_expectancy: int = 92
+    target_spending: float = 30000.0
+    spending_model: Literal["guardrails", "fixed", "variable"] = "guardrails"
+    guardrails: GuardrailsConfig = Field(default_factory=GuardrailsConfig)
+
+
+class SuccessMetricConfig(BaseModel):
+    primary: Literal["strict", "bequest"] = "strict"
+    bequest_target: float = 0.0
+    cvar_level: float = 0.05
+
+
+class ScenarioCompareItem(BaseModel):
+    name: str
+    retirement_age: int
+    target_spending: Optional[float] = None
+    spending_model: Optional[str] = None
+
+
+class ScenariosConfig(BaseModel):
+    results_dir: Optional[str] = None
+    compare: list[ScenarioCompareItem] = Field(default_factory=list)
+
+
+class Config(BaseModel):
+    person: PersonConfig
+    household: HouseholdConfig
+    income_growth: IncomeGrowthConfig
+    pension: PensionConfig
+    lijfrente: LijfrenteConfig
+    aow: AOWConfig
+    house: HouseConfig
+    investments: InvestmentsConfig
+    simulation: SimulationConfig
+    retirement: RetirementConfig
+    success_metric: SuccessMetricConfig
+    scenarios: ScenariosConfig = Field(default_factory=ScenariosConfig)
 
     @classmethod
     def from_yaml(cls, path: str | Path) -> "Config":
         with open(path) as f:
             data = yaml.safe_load(f)
-        defaults = {
-            "scenarios": {},
-        }
-        for k, v in defaults.items():
-            if k not in data:
-                data[k] = v
         return cls(**data)
 
 
 def build_person(cfg: Config) -> Person:
     ig = cfg.income_growth
     return Person(
-        age=cfg.person["age"],
+        age=cfg.person.age,
         birth_date=None,
-        salary=cfg.person["salary"],
-        savings=cfg.person["savings"],
-        pension_accrual_rate=cfg.person["pension_accrual_rate"],
-        current_pension=cfg.person["current_pension"],
-        residence_years=cfg.person["residence_years"],
-        career_stage=cfg.person.get("career_stage", "mid_career"),
+        salary=cfg.person.salary,
+        savings=cfg.person.savings,
+        pension_accrual_rate=cfg.person.pension_accrual_rate,
+        current_pension=cfg.person.current_pension,
+        residence_years=cfg.person.residence_years,
+        career_stage=cfg.person.career_stage,
         growth_params=SalaryGrowthParams(
-            early_career_years=ig["early_career_years"],
-            early_career_growth=ig["early_career_growth"],
-            mid_career_growth=ig["mid_career_growth"],
-            late_career_growth=ig["late_career_growth"],
+            early_career_years=ig.early_career_years,
+            early_career_growth=ig.early_career_growth,
+            mid_career_growth=ig.mid_career_growth,
+            late_career_growth=ig.late_career_growth,
         ),
     )
 
 
 def build_aow(cfg: Config) -> AOWCalculator:
     return AOWCalculator(
-        birth_year=cfg.aow["birth_year"],
-        residence_years=cfg.aow["residence_years"],
+        birth_year=cfg.aow.birth_year,
+        residence_years=cfg.aow.residence_years,
     )
 
 
@@ -93,28 +202,27 @@ def build_pensioen(cfg: Config, person: Person) -> PensioenTracker:
     tracker = PensioenTracker()
     product = PensioenProduct(
         current_balance=person.current_pension,
-        accrual_rate=cfg.pension.get("accrual_rate", 0.025),
-        factor_a_per_year=cfg.pension.get("factor_a_per_year", 0.0),
-        retirement_age=cfg.retirement.get("retirement_age", 67),
-        expected_indexation=cfg.pension.get("expected_indexation", 0.80),
+        accrual_rate=cfg.pension.accrual_rate,
+        factor_a_per_year=cfg.pension.factor_a_per_year,
+        retirement_age=cfg.retirement.retirement_age,
+        expected_indexation=cfg.pension.expected_indexation,
     )
     tracker.add_product(product)
     return tracker
 
 
 def build_lijfrente_tracker(cfg: Config) -> LijfrenteTracker:
-    growth_rate = cfg.lijfrente.get("growth_rate", cfg.investments.get("stock_return_mean", 0.07))
+    growth_rate = cfg.lijfrente.growth_rate
     tracker = LijfrenteTracker()
-    payout_opt = cfg.lijfrente.get("payout_option", "levenslang")
     tracker.add_product(
         LijfrenteProduct(
-            current_balance=cfg.lijfrente.get("current_balance", 0.0),
-            contribution_per_year=cfg.lijfrente.get("contribution_per_year", 0.0),
+            current_balance=cfg.lijfrente.current_balance,
+            contribution_per_year=cfg.lijfrente.contribution_per_year,
             growth_rate=growth_rate,
-            payout_option=PayoutOption(payout_opt),
-            payout_start_age=cfg.lijfrente.get("payout_start_age", 67),
-            payout_duration=cfg.lijfrente.get("payout_duration", 20),
-            reserveringsruimte=cfg.lijfrente.get("reserveringsruimte", 0.0),
+            payout_option=PayoutOption(cfg.lijfrente.payout_option),
+            payout_start_age=cfg.lijfrente.payout_start_age,
+            payout_duration=cfg.lijfrente.payout_duration,
+            reserveringsruimte=cfg.lijfrente.reserveringsruimte,
         )
     )
     return tracker
@@ -138,7 +246,7 @@ def build_retirement_income_streams(
     lijfrente_annual = 0.0
     if lijfrente.products:
         p = lijfrente.products[0]
-        effective_start_age = max(retirement_age, p.payout_start_age)
+        effective_start_age = max(retirement_age, p.payout_start_age, aow_age - 10)
         if effective_start_age >= p.payout_start_age:
             years_to_payout = effective_start_age - p.payout_start_age
 
@@ -283,10 +391,6 @@ def _save_charts(
         pen_mean = np.mean(income_streams.pensioen[:, :inc_years], axis=0) if income_streams.pensioen is not None else None
         lijf_mean = np.mean(income_streams.lijfrente[:, :inc_years], axis=0) if income_streams.lijfrente is not None else None
 
-        aow_median = np.median(income_streams.aow[:, :inc_years], axis=0) if income_streams.aow is not None else None
-        pen_median = np.median(income_streams.pensioen[:, :inc_years], axis=0) if income_streams.pensioen is not None else None
-        lijf_median = np.median(income_streams.lijfrente[:, :inc_years], axis=0) if income_streams.lijfrente is not None else None
-
         gross_income = np.zeros(inc_years)
         if aow_mean is not None:
             gross_income += aow_mean
@@ -311,23 +415,33 @@ def _save_charts(
 
         net_income = gross_income - income_tax - box3_tax
 
-        ax.bar(inc_ret_ages, aow_mean / 1000, color="blue", alpha=0.7, label="AOW (gross)")
-        ax.bar(inc_ret_ages, pen_mean / 1000, bottom=aow_mean / 1000, color="green", alpha=0.7, label="Pensioen (gross)")
-        ax.bar(inc_ret_ages, lijf_mean / 1000, bottom=(aow_mean + pen_mean) / 1000, color="orange", alpha=0.7, label="Lijfrente (gross)")
-        ax.bar(inc_ret_ages, -income_tax / 1000, color="red", alpha=0.7, label="Income Tax")
-        ax.bar(inc_ret_ages, -box3_tax / 1000, bottom=-income_tax / 1000, color="darkred", alpha=0.7, label="Box3 Tax")
+        target_spending_med = np.median(spending_paths[:, accumulation_years:accumulation_years + inc_years], axis=0) if spending_paths is not None else np.zeros(inc_years)
+        portfolio_withdrawal = np.maximum(target_spending_med - net_income, 0)
 
-        ax.plot(inc_ret_ages, gross_income / 1000, color="black", linewidth=2, linestyle="--", label="Gross Total")
-        ax.plot(inc_ret_ages, net_income / 1000, color="purple", linewidth=2, label="Net Total")
+        tax_free_income = gross_income + portfolio_withdrawal
+
+        ax.bar(inc_ret_ages, aow_mean / 1000, color="blue", alpha=0.7, label="AOW")
+        ax.bar(inc_ret_ages, pen_mean / 1000, bottom=aow_mean / 1000, color="green", alpha=0.7, label="Pensioen")
+        ax.bar(inc_ret_ages, lijf_mean / 1000, bottom=(aow_mean + pen_mean) / 1000, color="orange", alpha=0.7, label="Lijfrente")
+        ax.bar(inc_ret_ages, portfolio_withdrawal / 1000, bottom=tax_free_income / 1000 - portfolio_withdrawal / 1000, color="purple", alpha=0.7, label="Portfolio Withdrawal")
+
+        ax.bar(inc_ret_ages, -income_tax / 1000, color="red", alpha=0.7, label="Income Tax")
+        ax.bar(inc_ret_ages, -box3_tax / 1000, bottom=(-income_tax / 1000), color="darkred", alpha=0.7, label="Box3 Tax")
+
+        ax.plot(inc_ret_ages, (net_income + portfolio_withdrawal) / 1000, color="green", linewidth=2, label="Net after Tax")
 
         ax.set_xlabel("Age")
         ax.set_ylabel("Annual Amount (EUR thousands)")
-        ax.set_title("Income Streams with Taxes (Mean)")
-        ax.legend(loc="upper right", fontsize=7)
+        ax.set_title("Income Streams (Mean)")
+        ax.legend(loc="upper right", fontsize=6)
         ax.grid(alpha=0.3)
         ax.axhline(0, color="black", linewidth=0.5)
 
         ax = axes[1, 2]
+        aow_median = np.median(income_streams.aow[:, :inc_years], axis=0) if income_streams.aow is not None else None
+        pen_median = np.median(income_streams.pensioen[:, :inc_years], axis=0) if income_streams.pensioen is not None else None
+        lijf_median = np.median(income_streams.lijfrente[:, :inc_years], axis=0) if income_streams.lijfrente is not None else None
+
         gross_median = np.zeros(inc_years)
         if aow_median is not None:
             gross_median += aow_median
@@ -348,19 +462,25 @@ def _save_charts(
 
         net_median = gross_median - income_tax_med - box3_tax_med
 
-        ax.bar(inc_ret_ages, aow_median / 1000, color="blue", alpha=0.7, label="AOW (gross)")
-        ax.bar(inc_ret_ages, pen_median / 1000, bottom=aow_median / 1000, color="green", alpha=0.7, label="Pensioen (gross)")
-        ax.bar(inc_ret_ages, lijf_median / 1000, bottom=(aow_median + pen_median) / 1000, color="orange", alpha=0.7, label="Lijfrente (gross)")
-        ax.bar(inc_ret_ages, -income_tax_med / 1000, color="red", alpha=0.7, label="Income Tax")
-        ax.bar(inc_ret_ages, -box3_tax_med / 1000, bottom=-income_tax_med / 1000, color="darkred", alpha=0.7, label="Box3 Tax")
+        target_spending_median = np.median(spending_paths[:, accumulation_years:accumulation_years + inc_years], axis=0) if spending_paths is not None else np.zeros(inc_years)
+        portfolio_withdrawal_med = np.maximum(target_spending_median - net_median, 0)
 
-        ax.plot(inc_ret_ages, gross_median / 1000, color="black", linewidth=2, linestyle="--", label="Gross Total")
-        ax.plot(inc_ret_ages, net_median / 1000, color="purple", linewidth=2, label="Net Total")
+        tax_free_income_med = gross_median + portfolio_withdrawal_med
+
+        ax.bar(inc_ret_ages, aow_median / 1000, color="blue", alpha=0.7, label="AOW")
+        ax.bar(inc_ret_ages, pen_median / 1000, bottom=aow_median / 1000, color="green", alpha=0.7, label="Pensioen")
+        ax.bar(inc_ret_ages, lijf_median / 1000, bottom=(aow_median + pen_median) / 1000, color="orange", alpha=0.7, label="Lijfrente")
+        ax.bar(inc_ret_ages, portfolio_withdrawal_med / 1000, bottom=tax_free_income_med / 1000 - portfolio_withdrawal_med / 1000, color="purple", alpha=0.7, label="Portfolio Withdrawal")
+
+        ax.bar(inc_ret_ages, -income_tax_med / 1000, color="red", alpha=0.7, label="Income Tax")
+        ax.bar(inc_ret_ages, -box3_tax_med / 1000, bottom=(-income_tax_med / 1000), color="darkred", alpha=0.7, label="Box3 Tax")
+
+        ax.plot(inc_ret_ages, (net_median + portfolio_withdrawal_med) / 1000, color="green", linewidth=2, label="Net after Tax")
 
         ax.set_xlabel("Age")
         ax.set_ylabel("Annual Amount (EUR thousands)")
-        ax.set_title("Income Streams with Taxes (Median)")
-        ax.legend(loc="upper right", fontsize=7)
+        ax.set_title("Income Streams (Median)")
+        ax.legend(loc="upper right", fontsize=6)
         ax.grid(alpha=0.3)
         ax.axhline(0, color="black", linewidth=0.5)
     else:
@@ -566,9 +686,9 @@ def run(cfg_path: str = "config.yaml") -> None:
     pensioen = build_pensioen(cfg, person)
     lijfrente = build_lijfrente_tracker(cfg)
 
-    n_iter = int(cfg.simulation.get("n_iterations", 1000))
-    retirement_age = cfg.retirement.get("retirement_age", 65)
-    life_expectancy = cfg.retirement.get("life_expectancy", 92)
+    n_iter = cfg.simulation.n_iterations
+    retirement_age = cfg.retirement.retirement_age
+    life_expectancy = cfg.retirement.life_expectancy
     aow_age_tuple = aow.aow_age
     aow_age = aow_age_tuple[0]
 
@@ -580,17 +700,16 @@ def run(cfg_path: str = "config.yaml") -> None:
 
     params = SimulationParams(
         n_iterations=n_iter,
-        stock_allocation=cfg.investments["stock_allocation"],
-        stock_mean=cfg.investments["stock_return_mean"],
-        stock_vol=cfg.investments["stock_return_vol"],
-        bond_mean=cfg.investments["bond_return_mean"],
-        bond_vol=cfg.investments["bond_return_vol"],
-        stock_bond_correlation=cfg.simulation.get("stock_bond_correlation", 0.0),
-        stock_inflation_correlation=cfg.simulation.get(
-            "stock_inflation_correlation", -0.2
-        ),
-        return_distribution=cfg.simulation.get("return_distribution", "lognormal"),
-        box3_exemption=cfg.simulation.get("box3_exemption", 59_357.0),
+        stock_allocation=cfg.investments.stock_allocation,
+        stock_mean=cfg.investments.stock_return_mean,
+        stock_vol=cfg.investments.stock_return_vol,
+        bond_mean=cfg.investments.bond_return_mean,
+        bond_vol=cfg.investments.bond_return_vol,
+        stock_bond_correlation=cfg.simulation.stock_bond_correlation,
+        stock_inflation_correlation=cfg.simulation.stock_inflation_correlation,
+        return_distribution=cfg.simulation.return_distribution,
+        box3_exemption=cfg.simulation.box3_exemption,
+        box3_rate=cfg.simulation.box3_rate,
     )
 
     sim = MonteCarloSimulator(params)
@@ -598,21 +717,19 @@ def run(cfg_path: str = "config.yaml") -> None:
     accumulation = AccumulationPhaseParams(
         current_age=person.age,
         retirement_age=retirement_age,
-        contribution_per_year=cfg.investments.get("contribution_per_year", 0.0),
-        contribution_pct_of_salary=cfg.investments.get("contribution_pct_of_salary", 0.0),
+        contribution_per_year=cfg.investments.contribution_per_year,
+        contribution_pct_of_salary=cfg.investments.contribution_pct_of_salary,
         employer_pension_contribution=(
             person.salary * pensioen.products[0].accrual_rate
             if pensioen.products
             else 0.0
         ),
-        lijfrente_contribution=cfg.lijfrente.get("contribution_per_year", 0.0),
-        lijfrente_contribution_pct_of_salary=cfg.lijfrente.get(
-            "contribution_pct_of_salary", 0.0
-        ),
-        salary_growth_rate=cfg.income_growth.get("late_career_growth", 0.02),
+        lijfrente_contribution=cfg.lijfrente.contribution_per_year,
+        lijfrente_contribution_pct_of_salary=cfg.lijfrente.contribution_pct_of_salary,
+        salary_growth_rate=cfg.income_growth.late_career_growth,
         salary_at_start=person.salary,
         box3_cash=0.0,
-        box3_investments=cfg.investments.get("current_balance", 0.0),
+        box3_investments=cfg.investments.current_balance,
     )
 
     income_streams = build_retirement_income_streams(
@@ -620,27 +737,25 @@ def run(cfg_path: str = "config.yaml") -> None:
         accumulation=accumulation
     )
 
-    total_portfolio = cfg.investments["current_balance"] + cfg.lijfrente.get(
-        "current_balance", 0.0
-    )
+    total_portfolio = cfg.investments.current_balance + cfg.lijfrente.current_balance
     if pensioen.products:
         total_portfolio += pensioen.products[0].current_balance
 
     result = sim.run_with_accumulation(
         retirement_age=retirement_age,
         life_expectancy=life_expectancy,
-        annual_spending=cfg.retirement["target_spending"],
+        annual_spending=cfg.retirement.target_spending,
         initial_portfolio=total_portfolio,
         income_streams=income_streams,
         accumulation=accumulation,
     )
 
-    bequest_target = float(cfg.success_metric.get("bequest_target", 0))
+    bequest_target = float(cfg.success_metric.bequest_target)
     metrics = aggregate_simulation_result(result, bequest_target=bequest_target)
 
-    fire_target = cfg.retirement["target_spending"] / cfg.investments.get("stock_return_mean", 0.07)
-    calc = CoastFICalculator(target_fire_number=fire_target, target_spending=cfg.retirement["target_spending"])
-    monthly_contrib = cfg.investments.get("contribution_per_year", 0.0) / 12
+    fire_target = cfg.retirement.target_spending / cfg.investments.stock_return_mean
+    calc = CoastFICalculator(target_fire_number=fire_target, target_spending=cfg.retirement.target_spending)
+    monthly_contrib = cfg.investments.contribution_per_year / 12
     current_portfolio = total_portfolio
     coast_result = calc.find_coast_fi_age(
         current_age=person.age,
@@ -666,7 +781,7 @@ def run(cfg_path: str = "config.yaml") -> None:
         print(f"  Portfolio at coast age: €{coast_result.required_portfolio_at_coast:,.0f}")
         print(f"  (monthly until then: €{coast_result.monthly_contribution_needed:,.0f})")
 
-    scenario_results_dir = cfg.scenarios.get("results_dir")
+    scenario_results_dir = cfg.scenarios.results_dir
     if scenario_results_dir:
         export_all(
             scenario_results_dir,
@@ -690,25 +805,25 @@ def run(cfg_path: str = "config.yaml") -> None:
             results_dir=scenario_results_dir,
             accumulation=accumulation,
             scenario_name="default",
-            box3_exemption=cfg.simulation.get("box3_exemption", 59_357.0),
-            box3_rate=cfg.simulation.get("box3_rate", 0.36),
-            box3_fictitious_return_investments=cfg.simulation.get("box3_fictitious_return_investments", 0.06),
-            box3_fictitious_return_cash=cfg.simulation.get("box3_fictitious_return_cash", 0.0128),
-            stock_allocation=cfg.investments["stock_allocation"],
+            box3_exemption=cfg.simulation.box3_exemption,
+            box3_rate=cfg.simulation.box3_rate,
+            box3_fictitious_return_investments=BOX3_FICTITIOUS_RETURN_INVESTMENTS,
+            box3_fictitious_return_cash=BOX3_FICTITIOUS_RETURN_CASH,
+            stock_allocation=cfg.investments.stock_allocation,
             initial_portfolio=total_portfolio,
-            initial_lijfrente=cfg.lijfrente.get("current_balance", 0.0),
+            initial_lijfrente=cfg.lijfrente.current_balance,
         )
 
-    mode = cfg.simulation.get("mode", "stochastic")
+    mode = cfg.simulation.mode
     if mode in ("both", "historical"):
         hist_data = HistoricalReturns._synthetic(
-            cfg.simulation.get("historical_start_year", 1970), 2024
+            1970, 2024
         )
         hist_result = sim.run_historical(
             hist_data,
             retirement_age=retirement_age,
             life_expectancy=life_expectancy,
-            annual_spending=cfg.retirement["target_spending"],
+            annual_spending=cfg.retirement.target_spending,
             initial_portfolio=total_portfolio,
             income_streams=income_streams,
         )
@@ -725,7 +840,7 @@ def run(cfg_path: str = "config.yaml") -> None:
             f"  90th percentile wealth: {hist_result.percentile_results.get('p90', 0):,.0f}"
         )
 
-    scenario_configs = cfg.scenarios.get("compare", [])
+    scenario_configs = cfg.scenarios.compare
     scenario_comparison_results = None
     if scenario_configs:
         print("\n=== Scenario Comparison ===")
@@ -736,54 +851,46 @@ def run(cfg_path: str = "config.yaml") -> None:
                 accumulation=AccumulationPhaseParams(
                     current_age=person.age,
                     retirement_age=ret_age,
-                    contribution_per_year=cfg.investments.get("contribution_per_year", 0.0),
-                    contribution_pct_of_salary=cfg.investments.get("contribution_pct_of_salary", 0.0),
+                    contribution_per_year=cfg.investments.contribution_per_year,
+                    contribution_pct_of_salary=cfg.investments.contribution_pct_of_salary,
                     employer_pension_contribution=(
                         person.salary * pensioen.products[0].accrual_rate
                         if pensioen.products
                         else 0.0
                     ),
-                    lijfrente_contribution=cfg.lijfrente.get("contribution_per_year", 0.0),
-                    lijfrente_contribution_pct_of_salary=cfg.lijfrente.get(
-                        "contribution_pct_of_salary", 0.0
-                    ),
-                    salary_growth_rate=cfg.income_growth.get("late_career_growth", 0.02),
+                    lijfrente_contribution=cfg.lijfrente.contribution_per_year,
+                    lijfrente_contribution_pct_of_salary=cfg.lijfrente.contribution_pct_of_salary,
+                    salary_growth_rate=cfg.income_growth.late_career_growth,
                     salary_at_start=person.salary,
                     box3_cash=0.0,
-                    box3_investments=cfg.investments.get("current_balance", 0.0),
+                    box3_investments=cfg.investments.current_balance,
                 )
             ),
             initial_portfolio=total_portfolio,
             accumulation_builder=lambda ret_age: AccumulationPhaseParams(
                 current_age=person.age,
                 retirement_age=ret_age,
-                contribution_per_year=cfg.investments.get("contribution_per_year", 0.0),
-                contribution_pct_of_salary=cfg.investments.get("contribution_pct_of_salary", 0.0),
+                contribution_per_year=cfg.investments.contribution_per_year,
+                contribution_pct_of_salary=cfg.investments.contribution_pct_of_salary,
                 employer_pension_contribution=(
                     person.salary * pensioen.products[0].accrual_rate
                     if pensioen.products
                     else 0.0
                 ),
-                lijfrente_contribution=cfg.lijfrente.get("contribution_per_year", 0.0),
-                lijfrente_contribution_pct_of_salary=cfg.lijfrente.get(
-                    "contribution_pct_of_salary", 0.0
-                ),
-                salary_growth_rate=cfg.income_growth.get("late_career_growth", 0.02),
+                lijfrente_contribution=cfg.lijfrente.contribution_per_year,
+                lijfrente_contribution_pct_of_salary=cfg.lijfrente.contribution_pct_of_salary,
+                salary_growth_rate=cfg.income_growth.late_career_growth,
                 salary_at_start=person.salary,
                 box3_cash=0.0,
-                box3_investments=cfg.investments.get("current_balance", 0.0),
+                box3_investments=cfg.investments.current_balance,
             ),
         )
         scenarios = [
             RetirementScenario(
-                name=sc.get("name", f"age_{sc.get('retirement_age', '?')}"),
-                retirement_age=sc.get("retirement_age", 67),
-                target_spending=sc.get(
-                    "target_spending", cfg.retirement["target_spending"]
-                ),
-                spending_model=sc.get(
-                    "spending_model", cfg.retirement.get("spending_model", "guardrails")
-                ),
+                name=sc.name if hasattr(sc, 'name') else f"age_{sc.retirement_age}",
+                retirement_age=sc.retirement_age,
+                target_spending=sc.target_spending if sc.target_spending is not None else cfg.retirement.target_spending,
+                spending_model=sc.spending_model if sc.spending_model is not None else cfg.retirement.spending_model,
             )
             for sc in scenario_configs
         ]
@@ -811,21 +918,19 @@ def run(cfg_path: str = "config.yaml") -> None:
                 scenario_accumulation = AccumulationPhaseParams(
                     current_age=person.age,
                     retirement_age=r["retirement_age"],
-                    contribution_per_year=cfg.investments.get("contribution_per_year", 0.0),
-                    contribution_pct_of_salary=cfg.investments.get("contribution_pct_of_salary", 0.0),
+                    contribution_per_year=cfg.investments.contribution_per_year,
+                    contribution_pct_of_salary=cfg.investments.contribution_pct_of_salary,
                     employer_pension_contribution=(
                         person.salary * pensioen.products[0].accrual_rate
                         if pensioen.products
                         else 0.0
                     ),
-                    lijfrente_contribution=cfg.lijfrente.get("contribution_per_year", 0.0),
-                    lijfrente_contribution_pct_of_salary=cfg.lijfrente.get(
-                        "contribution_pct_of_salary", 0.0
-                    ),
-                    salary_growth_rate=cfg.income_growth.get("late_career_growth", 0.02),
+                    lijfrente_contribution=cfg.lijfrente.contribution_per_year,
+                    lijfrente_contribution_pct_of_salary=cfg.lijfrente.contribution_pct_of_salary,
+                    salary_growth_rate=cfg.income_growth.late_career_growth,
                     salary_at_start=person.salary,
                     box3_cash=0.0,
-                    box3_investments=cfg.investments.get("current_balance", 0.0),
+                    box3_investments=cfg.investments.current_balance,
                 )
                 _save_accumulation_charts(
                     current_age=person.age,
@@ -833,13 +938,13 @@ def run(cfg_path: str = "config.yaml") -> None:
                     results_dir=scenario_results_dir,
                     accumulation=scenario_accumulation,
                     scenario_name=r["name"],
-                    box3_exemption=cfg.simulation.get("box3_exemption", 59_357.0),
-                    box3_rate=cfg.simulation.get("box3_rate", 0.36),
-                    box3_fictitious_return_investments=cfg.simulation.get("box3_fictitious_return_investments", 0.06),
-                    box3_fictitious_return_cash=cfg.simulation.get("box3_fictitious_return_cash", 0.0128),
-                    stock_allocation=cfg.investments["stock_allocation"],
+                    box3_exemption=cfg.simulation.box3_exemption,
+                    box3_rate=cfg.simulation.box3_rate,
+                    box3_fictitious_return_investments=BOX3_FICTITIOUS_RETURN_INVESTMENTS,
+                    box3_fictitious_return_cash=BOX3_FICTITIOUS_RETURN_CASH,
+                    stock_allocation=cfg.investments.stock_allocation,
                     initial_portfolio=total_portfolio,
-                    initial_lijfrente=cfg.lijfrente.get("current_balance", 0.0),
+                    initial_lijfrente=cfg.lijfrente.current_balance,
                 )
 
     if scenario_results_dir:
@@ -857,9 +962,9 @@ def run(cfg_path: str = "config.yaml") -> None:
 
 async def run_async(cfg_path: str = "config.yaml") -> None:
     cfg = Config.from_yaml(cfg_path)
-    n_iter = int(cfg.simulation.get("n_iterations", 1000))
-    retirement_age = cfg.retirement.get("retirement_age", 65)
-    life_expectancy = cfg.retirement.get("life_expectancy", 92)
+    n_iter = cfg.simulation.n_iterations
+    retirement_age = cfg.retirement.retirement_age
+    life_expectancy = cfg.retirement.life_expectancy
 
     person = build_person(cfg)
     aow = build_aow(cfg)
@@ -868,32 +973,37 @@ async def run_async(cfg_path: str = "config.yaml") -> None:
 
     params = SimulationParams(
         n_iterations=n_iter,
-        stock_allocation=cfg.investments["stock_allocation"],
-        stock_mean=cfg.investments["stock_return_mean"],
-        stock_vol=cfg.investments["stock_return_vol"],
-        bond_mean=cfg.investments["bond_return_mean"],
-        bond_vol=cfg.investments["bond_return_vol"],
-        return_distribution=cfg.simulation.get("return_distribution", "lognormal"),
+        stock_allocation=cfg.investments.stock_allocation,
+        stock_mean=cfg.investments.stock_return_mean,
+        stock_vol=cfg.investments.stock_return_vol,
+        bond_mean=cfg.investments.bond_return_mean,
+        bond_vol=cfg.investments.bond_return_vol,
+        stock_bond_correlation=cfg.simulation.stock_bond_correlation,
+        stock_inflation_correlation=cfg.simulation.stock_inflation_correlation,
+        return_distribution=cfg.simulation.return_distribution,
+        box3_exemption=cfg.simulation.box3_exemption,
+        box3_rate=cfg.simulation.box3_rate,
     )
+
+    total_portfolio = cfg.investments.current_balance + cfg.lijfrente.current_balance
 
     sim = MonteCarloSimulator(params)
     aow_age_tuple = aow.aow_age
     aow_age = aow_age_tuple[0]
 
     income_streams = build_retirement_income_streams(
-        aow, pensioen, lijfrente, n_iter, retirement_age, life_expectancy, aow_age
+        aow, pensioen, lijfrente, n_iter, retirement_age, life_expectancy, aow_age,
+        accumulation=None
     )
 
-    total_portfolio = cfg.investments["current_balance"] + cfg.lijfrente.get(
-        "current_balance", 0.0
-    )
+    total_portfolio = cfg.investments.current_balance + cfg.lijfrente.current_balance
     if pensioen.products:
         total_portfolio += pensioen.products[0].current_balance
 
     result = await sim.simulate_async(
         retirement_age=retirement_age,
         life_expectancy=life_expectancy,
-        annual_spending=cfg.retirement["target_spending"],
+        annual_spending=cfg.retirement.target_spending,
         initial_portfolio=total_portfolio,
         income_streams=income_streams,
     )

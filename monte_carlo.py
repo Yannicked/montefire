@@ -235,12 +235,10 @@ class MonteCarloSimulator:
                     contrib += accumulation.employer_pension_contribution
                     contrib += accumulation.lijfrente_contribution
 
-                box3 = portfolio[:, t] * (1 - params.stock_allocation)
-                box3_inv = portfolio[:, t] * params.stock_allocation
-                drag = self._calculate_box3_tax_drag(
-                    box3, box3_inv, params.box3_exemption
-                )
-                contrib = contrib - drag
+                box3_taxable = np.maximum(portfolio[:, t] - params.box3_exemption, 0)
+                actual_return = stock_ret * params.stock_allocation + bond_ret * (1 - params.stock_allocation)
+                box3_drag = box3_taxable * actual_return * params.box3_rate
+                contrib = contrib - np.maximum(box3_drag, 0)
 
             income = np.zeros(n)
             if income_streams and t >= accumulation_years:
@@ -269,11 +267,10 @@ class MonteCarloSimulator:
 
             box3_drag_retirement = 0.0
             if t >= accumulation_years:
-                box3_inv = portfolio[:, t] * params.stock_allocation
-                box3_cash_port = portfolio[:, t] * (1 - params.stock_allocation)
-                box3_drag_retirement = self._calculate_box3_tax_drag(
-                    box3_cash_port, box3_inv, params.box3_exemption
-                )
+                box3_taxable = np.maximum(portfolio[:, t] - params.box3_exemption, 0)
+                actual_return = stock_ret * params.stock_allocation + bond_ret * (1 - params.stock_allocation)
+                box3_drag_retirement = box3_taxable * actual_return * params.box3_rate
+                box3_drag_retirement = np.maximum(box3_drag_retirement, 0)
 
             portfolio[:, t + 1] = (
                 portfolio[:, t] + portfolio_growth + contrib + income - spending[:, t] - box3_drag_retirement
