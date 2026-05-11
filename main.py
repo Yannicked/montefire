@@ -122,6 +122,7 @@ class SimulationConfig(BaseModel):
     return_distribution: Literal["lognormal", "historical"] = "lognormal"
     box3_exemption: float = 59357.0
     box3_rate: float = 0.36
+    inflation_rate: float = 0.025
 
 
 class RetirementConfig(BaseModel):
@@ -228,6 +229,113 @@ def build_lijfrente_tracker(cfg: Config) -> LijfrenteTracker:
     return tracker
 
 
+def build_accumulation_params(
+    cfg: Config,
+    person: Person,
+    retirement_age: int,
+) -> AccumulationPhaseParams:
+    return AccumulationPhaseParams(
+        current_age=person.age,
+        retirement_age=retirement_age,
+        contribution_per_year=cfg.investments.contribution_per_year,
+        contribution_pct_of_salary=cfg.investments.contribution_pct_of_salary,
+        employer_pension_contribution=(
+            person.salary * cfg.pension.accrual_rate
+            if cfg.pension.accrual_rate > 0
+            else 0.0
+        ),
+        lijfrente_contribution=cfg.lijfrente.contribution_per_year,
+        lijfrente_contribution_pct_of_salary=cfg.lijfrente.contribution_pct_of_salary,
+        salary_growth_rate=cfg.income_growth.late_career_growth,
+        salary_at_start=person.salary,
+        box3_cash=0.0,
+        box3_investments=cfg.investments.current_balance,
+    )
+
+
+def _compute_retirement_tax_series(
+    gross_income: np.ndarray,
+    ret_portfolios: np.ndarray,
+    inc_ret_ages: np.ndarray,
+    aow_age: int,
+    box3_exemption_series: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    n = len(gross_income)
+    income_tax = np.zeros(n)
+    box3_tax = np.zeros(n)
+    for i, age in enumerate(inc_ret_ages):
+        income_tax[i] = calculate_income_tax(gross_income[i], aow_age, age)
+    for i, age in enumerate(inc_ret_ages):
+        port_val = np.median(ret_portfolios[:, i])
+        exemption = box3_exemption_series[i] if i < len(box3_exemption_series) else box3_exemption_series[-1]
+        if port_val > exemption:
+            taxable = port_val - exemption
+            box3_tax[i] = taxable * BOX3_FICTITIOUS_RETURN_INVESTMENTS * BOX3_RATE
+    return income_tax, box3_tax
+
+
+def _compute_stream_components(
+    income_streams: IncomeStreams,
+    inc_years: int,
+    use_median: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    fetch = np.median if use_median else np.mean
+    aow_vals = fetch(income_streams.aow[:, :inc_years], axis=0) if income_streams.aow is not None else np.zeros(inc_years)
+    pen_vals = fetch(income_streams.pensioen[:, :inc_years], axis=0) if income_streams.pensioen is not None else np.zeros(inc_years)
+    lijf_vals = fetch(income_streams.lijfrente[:, :inc_years], axis=0) if income_streams.lijfrente is not None else np.zeros(inc_years)
+    gross = aow_vals + pen_vals + lijf_vals
+    return aow_vals, pen_vals, lijf_vals, gross
+
+
+def _compute_retirement_tax_series(
+    gross_income: np.ndarray,
+    ret_portfolios: np.ndarray,
+    inc_ret_ages: np.ndarray,
+    aow_age: int,
+    box3_exemption_series: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    n = len(gross_income)
+    income_tax = np.zeros(n)
+    box3_tax = np.zeros(n)
+    for i, age in enumerate(inc_ret_ages):
+        income_tax[i] = calculate_income_tax(gross_income[i], aow_age, age)
+    for i, age in enumerate(inc_ret_ages):
+        port_val = np.median(ret_portfolios[:, i])
+        exemption = box3_exemption_series[i] if i < len(box3_exemption_series) else box3_exemption_series[-1]
+        if port_val > exemption:
+            taxable = port_val - exemption
+            box3_tax[i] = taxable * BOX3_FICTITIOUS_RETURN_INVESTMENTS * BOX3_RATE
+    return income_tax, box3_tax
+
+
+def _plot_income_streams_subplot(
+    ax,
+    inc_ret_ages: np.ndarray,
+    aow_vals: np.ndarray,
+    pen_vals: np.ndarray,
+    lijf_vals: np.ndarray,
+    income_tax: np.ndarray,
+    box3_tax: np.ndarray,
+    target_spending: np.ndarray,
+    net_income: np.ndarray,
+    portfolio_withdrawal: np.ndarray,
+) -> None:
+    gross = aow_vals + pen_vals + lijf_vals
+    tax_free_income = gross + portfolio_withdrawal
+    ax.bar(inc_ret_ages, aow_vals / 1000, color="blue", alpha=0.7, label="AOW")
+    ax.bar(inc_ret_ages, pen_vals / 1000, bottom=aow_vals / 1000, color="green", alpha=0.7, label="Pensioen")
+    ax.bar(inc_ret_ages, lijf_vals / 1000, bottom=(aow_vals + pen_vals) / 1000, color="orange", alpha=0.7, label="Lijfrente")
+    ax.bar(inc_ret_ages, portfolio_withdrawal / 1000, bottom=tax_free_income / 1000 - portfolio_withdrawal / 1000, color="purple", alpha=0.7, label="Portfolio Withdrawal")
+    ax.bar(inc_ret_ages, -income_tax / 1000, color="red", alpha=0.7, label="Income Tax")
+    ax.bar(inc_ret_ages, -box3_tax / 1000, bottom=(-income_tax / 1000), color="darkred", alpha=0.7, label="Box3 Tax")
+    ax.plot(inc_ret_ages, (net_income + portfolio_withdrawal) / 1000, color="green", linewidth=2, label="Net after Tax")
+    ax.set_xlabel("Age")
+    ax.set_ylabel("Annual Amount (EUR thousands)")
+    ax.legend(loc="upper right", fontsize=6)
+    ax.grid(alpha=0.3)
+    ax.axhline(0, color="black", linewidth=0.5)
+
+
 def build_retirement_income_streams(
     aow: AOWCalculator,
     pensioen: PensioenTracker,
@@ -289,6 +397,8 @@ def _save_charts(
     income_streams: IncomeStreams | None = None,
     spending_paths: np.ndarray | None = None,
     scenario_name: str = "default",
+    box3_exemption: float = 59_357.0,
+    inflation_rate: float = 0.025,
 ) -> None:
     if not _HAS_MATPLOTLIB or portfolio_paths is None:
         return
@@ -384,105 +494,21 @@ def _save_charts(
     inc_ret_ages = ret_ages[:inc_years]
 
     if income_streams is not None and inc_years > 0:
-        ax = axes[1, 1]
-        n_iter = portfolio_paths.shape[0]
-
-        aow_mean = np.mean(income_streams.aow[:, :inc_years], axis=0) if income_streams.aow is not None else None
-        pen_mean = np.mean(income_streams.pensioen[:, :inc_years], axis=0) if income_streams.pensioen is not None else None
-        lijf_mean = np.mean(income_streams.lijfrente[:, :inc_years], axis=0) if income_streams.lijfrente is not None else None
-
-        gross_income = np.zeros(inc_years)
-        if aow_mean is not None:
-            gross_income += aow_mean
-        if pen_mean is not None:
-            gross_income += pen_mean
-        if lijf_mean is not None:
-            gross_income += lijf_mean
-
-        income_tax = np.zeros(inc_years)
-        box3_tax = np.zeros(inc_years)
         aow_age_val = 70
-        for i, age in enumerate(inc_ret_ages):
-            taxable = gross_income[i]
-            income_tax[i] = calculate_income_tax(taxable, aow_age_val, age)
-
         ret_portfolios = portfolio_paths[:, accumulation_years:accumulation_years + inc_years]
-        for i, age in enumerate(inc_ret_ages):
-            port_val = np.median(ret_portfolios[:, i])
-            if port_val > BOX3_EXEMPTION_2026:
-                taxable = port_val - BOX3_EXEMPTION_2026
-                box3_tax[i] = taxable * BOX3_FICTITIOUS_RETURN_INVESTMENTS * BOX3_RATE
+        target_spending_arr = np.median(spending_paths[:, accumulation_years:accumulation_years + inc_years], axis=0) if spending_paths is not None else np.zeros(inc_years)
+        box3_exemption_series = np.array([box3_exemption * (1 + inflation_rate) ** i for i in range(inc_years)])
 
-        net_income = gross_income - income_tax - box3_tax
-
-        target_spending_med = np.median(spending_paths[:, accumulation_years:accumulation_years + inc_years], axis=0) if spending_paths is not None else np.zeros(inc_years)
-        portfolio_withdrawal = np.maximum(target_spending_med - net_income, 0)
-
-        tax_free_income = gross_income + portfolio_withdrawal
-
-        ax.bar(inc_ret_ages, aow_mean / 1000, color="blue", alpha=0.7, label="AOW")
-        ax.bar(inc_ret_ages, pen_mean / 1000, bottom=aow_mean / 1000, color="green", alpha=0.7, label="Pensioen")
-        ax.bar(inc_ret_ages, lijf_mean / 1000, bottom=(aow_mean + pen_mean) / 1000, color="orange", alpha=0.7, label="Lijfrente")
-        ax.bar(inc_ret_ages, portfolio_withdrawal / 1000, bottom=tax_free_income / 1000 - portfolio_withdrawal / 1000, color="purple", alpha=0.7, label="Portfolio Withdrawal")
-
-        ax.bar(inc_ret_ages, -income_tax / 1000, color="red", alpha=0.7, label="Income Tax")
-        ax.bar(inc_ret_ages, -box3_tax / 1000, bottom=(-income_tax / 1000), color="darkred", alpha=0.7, label="Box3 Tax")
-
-        ax.plot(inc_ret_ages, (net_income + portfolio_withdrawal) / 1000, color="green", linewidth=2, label="Net after Tax")
-
-        ax.set_xlabel("Age")
-        ax.set_ylabel("Annual Amount (EUR thousands)")
-        ax.set_title("Income Streams (Mean)")
-        ax.legend(loc="upper right", fontsize=6)
-        ax.grid(alpha=0.3)
-        ax.axhline(0, color="black", linewidth=0.5)
-
-        ax = axes[1, 2]
-        aow_median = np.median(income_streams.aow[:, :inc_years], axis=0) if income_streams.aow is not None else None
-        pen_median = np.median(income_streams.pensioen[:, :inc_years], axis=0) if income_streams.pensioen is not None else None
-        lijf_median = np.median(income_streams.lijfrente[:, :inc_years], axis=0) if income_streams.lijfrente is not None else None
-
-        gross_median = np.zeros(inc_years)
-        if aow_median is not None:
-            gross_median += aow_median
-        if pen_median is not None:
-            gross_median += pen_median
-        if lijf_median is not None:
-            gross_median += lijf_median
-
-        income_tax_med = np.zeros(inc_years)
-        box3_tax_med = np.zeros(inc_years)
-        for i, age in enumerate(inc_ret_ages):
-            income_tax_med[i] = calculate_income_tax(gross_median[i], aow_age_val, age)
-        for i, age in enumerate(inc_ret_ages):
-            port_val = np.median(ret_portfolios[:, i])
-            if port_val > BOX3_EXEMPTION_2026:
-                taxable = port_val - BOX3_EXEMPTION_2026
-                box3_tax_med[i] = taxable * BOX3_FICTITIOUS_RETURN_INVESTMENTS * BOX3_RATE
-
-        net_median = gross_median - income_tax_med - box3_tax_med
-
-        target_spending_median = np.median(spending_paths[:, accumulation_years:accumulation_years + inc_years], axis=0) if spending_paths is not None else np.zeros(inc_years)
-        portfolio_withdrawal_med = np.maximum(target_spending_median - net_median, 0)
-
-        tax_free_income_med = gross_median + portfolio_withdrawal_med
-
-        ax.bar(inc_ret_ages, aow_median / 1000, color="blue", alpha=0.7, label="AOW")
-        ax.bar(inc_ret_ages, pen_median / 1000, bottom=aow_median / 1000, color="green", alpha=0.7, label="Pensioen")
-        ax.bar(inc_ret_ages, lijf_median / 1000, bottom=(aow_median + pen_median) / 1000, color="orange", alpha=0.7, label="Lijfrente")
-        ax.bar(inc_ret_ages, portfolio_withdrawal_med / 1000, bottom=tax_free_income_med / 1000 - portfolio_withdrawal_med / 1000, color="purple", alpha=0.7, label="Portfolio Withdrawal")
-
-        ax.bar(inc_ret_ages, -income_tax_med / 1000, color="red", alpha=0.7, label="Income Tax")
-        ax.bar(inc_ret_ages, -box3_tax_med / 1000, bottom=(-income_tax_med / 1000), color="darkred", alpha=0.7, label="Box3 Tax")
-
-        ax.plot(inc_ret_ages, (net_median + portfolio_withdrawal_med) / 1000, color="green", linewidth=2, label="Net after Tax")
-
-        ax.set_xlabel("Age")
-        ax.set_ylabel("Annual Amount (EUR thousands)")
-        ax.set_title("Income Streams (Median)")
-        ax.legend(loc="upper right", fontsize=6)
-        ax.grid(alpha=0.3)
-        ax.axhline(0, color="black", linewidth=0.5)
+        for ax, use_median, title in [
+            (axes[1, 1], False, "Income Streams (Mean)"),
+            (axes[1, 2], True, "Income Streams (Median)"),
+        ]:
+            aow_vals, pen_vals, lijf_vals, gross = _compute_stream_components(income_streams, inc_years, use_median)
+            income_tax, box3_tax = _compute_retirement_tax_series(gross, ret_portfolios, inc_ret_ages, aow_age_val, box3_exemption_series)
+            net_income = gross - income_tax - box3_tax
+            portfolio_withdrawal = np.maximum(target_spending_arr - net_income, 0)
+            _plot_income_streams_subplot(ax, inc_ret_ages, aow_vals, pen_vals, lijf_vals, income_tax, box3_tax, target_spending_arr, net_income, portfolio_withdrawal)
+            ax.set_title(title)
     else:
         ax = axes[1, 1]
         ax.text(0.5, 0.5, "Income stream data\nnot available", ha="center", va="center", transform=ax.transAxes)
@@ -530,6 +556,7 @@ def _save_accumulation_charts(
     stock_allocation: float = 0.7,
     initial_portfolio: float = 0.0,
     initial_lijfrente: float = 0.0,
+    inflation_rate: float = 0.025,
 ) -> None:
     if not _HAS_MATPLOTLIB:
         return
@@ -586,11 +613,12 @@ def _save_accumulation_charts(
         inv_growth_no_box3 = inv_portfolio_no_box3[t-1] * expected_return
         lijf_growth = lijf_portfolio_vals[t-1] * expected_return
 
-        inv_box3_taxable = max(0, inv_portfolio_vals[t-1] - box3_exemption)
+        inv_box3_taxable = max(0, inv_portfolio_vals[t-1] - box3_exemption * (1 + inflation_rate) ** t)
         if inv_box3_taxable > 0:
+            exemption_now = box3_exemption * (1 + inflation_rate) ** t
             inv_weighted_return = (
-                min(inv_portfolio_vals[t-1], box3_exemption) * box3_fictitious_return_cash +
-                max(0, inv_portfolio_vals[t-1] - box3_exemption) * box3_fictitious_return_investments
+                min(inv_portfolio_vals[t-1], exemption_now) * box3_fictitious_return_cash +
+                max(0, inv_portfolio_vals[t-1] - exemption_now) * box3_fictitious_return_investments
             ) / inv_portfolio_vals[t-1]
             inv_box3_drag = inv_box3_taxable * inv_weighted_return * box3_rate
         else:
@@ -714,23 +742,7 @@ def run(cfg_path: str = "config.yaml") -> None:
 
     sim = MonteCarloSimulator(params)
 
-    accumulation = AccumulationPhaseParams(
-        current_age=person.age,
-        retirement_age=retirement_age,
-        contribution_per_year=cfg.investments.contribution_per_year,
-        contribution_pct_of_salary=cfg.investments.contribution_pct_of_salary,
-        employer_pension_contribution=(
-            person.salary * pensioen.products[0].accrual_rate
-            if pensioen.products
-            else 0.0
-        ),
-        lijfrente_contribution=cfg.lijfrente.contribution_per_year,
-        lijfrente_contribution_pct_of_salary=cfg.lijfrente.contribution_pct_of_salary,
-        salary_growth_rate=cfg.income_growth.late_career_growth,
-        salary_at_start=person.salary,
-        box3_cash=0.0,
-        box3_investments=cfg.investments.current_balance,
-    )
+    accumulation = build_accumulation_params(cfg, person, retirement_age)
 
     income_streams = build_retirement_income_streams(
         aow, pensioen, lijfrente, n_iter, retirement_age, life_expectancy, aow_age,
@@ -798,6 +810,8 @@ def run(cfg_path: str = "config.yaml") -> None:
             income_streams=income_streams,
             spending_paths=result.spending_paths,
             scenario_name="default",
+            box3_exemption=cfg.simulation.box3_exemption,
+            inflation_rate=cfg.simulation.inflation_rate,
         )
         _save_accumulation_charts(
             current_age=person.age,
@@ -812,6 +826,7 @@ def run(cfg_path: str = "config.yaml") -> None:
             stock_allocation=cfg.investments.stock_allocation,
             initial_portfolio=total_portfolio,
             initial_lijfrente=cfg.lijfrente.current_balance,
+            inflation_rate=cfg.simulation.inflation_rate,
         )
 
     mode = cfg.simulation.mode
@@ -848,42 +863,10 @@ def run(cfg_path: str = "config.yaml") -> None:
             simulator=sim,
             income_streams_builder=lambda ret_age: build_retirement_income_streams(
                 aow, pensioen, lijfrente, n_iter, ret_age, life_expectancy, aow_age,
-                accumulation=AccumulationPhaseParams(
-                    current_age=person.age,
-                    retirement_age=ret_age,
-                    contribution_per_year=cfg.investments.contribution_per_year,
-                    contribution_pct_of_salary=cfg.investments.contribution_pct_of_salary,
-                    employer_pension_contribution=(
-                        person.salary * pensioen.products[0].accrual_rate
-                        if pensioen.products
-                        else 0.0
-                    ),
-                    lijfrente_contribution=cfg.lijfrente.contribution_per_year,
-                    lijfrente_contribution_pct_of_salary=cfg.lijfrente.contribution_pct_of_salary,
-                    salary_growth_rate=cfg.income_growth.late_career_growth,
-                    salary_at_start=person.salary,
-                    box3_cash=0.0,
-                    box3_investments=cfg.investments.current_balance,
-                )
+                accumulation=build_accumulation_params(cfg, person, ret_age)
             ),
             initial_portfolio=total_portfolio,
-            accumulation_builder=lambda ret_age: AccumulationPhaseParams(
-                current_age=person.age,
-                retirement_age=ret_age,
-                contribution_per_year=cfg.investments.contribution_per_year,
-                contribution_pct_of_salary=cfg.investments.contribution_pct_of_salary,
-                employer_pension_contribution=(
-                    person.salary * pensioen.products[0].accrual_rate
-                    if pensioen.products
-                    else 0.0
-                ),
-                lijfrente_contribution=cfg.lijfrente.contribution_per_year,
-                lijfrente_contribution_pct_of_salary=cfg.lijfrente.contribution_pct_of_salary,
-                salary_growth_rate=cfg.income_growth.late_career_growth,
-                salary_at_start=person.salary,
-                box3_cash=0.0,
-                box3_investments=cfg.investments.current_balance,
-            ),
+            accumulation_builder=lambda ret_age: build_accumulation_params(cfg, person, ret_age),
         )
         scenarios = [
             RetirementScenario(
@@ -914,29 +897,14 @@ def run(cfg_path: str = "config.yaml") -> None:
                     income_streams=r.get("income_streams"),
                     spending_paths=r["result"].spending_paths,
                     scenario_name=r["name"],
-                )
-                scenario_accumulation = AccumulationPhaseParams(
-                    current_age=person.age,
-                    retirement_age=r["retirement_age"],
-                    contribution_per_year=cfg.investments.contribution_per_year,
-                    contribution_pct_of_salary=cfg.investments.contribution_pct_of_salary,
-                    employer_pension_contribution=(
-                        person.salary * pensioen.products[0].accrual_rate
-                        if pensioen.products
-                        else 0.0
-                    ),
-                    lijfrente_contribution=cfg.lijfrente.contribution_per_year,
-                    lijfrente_contribution_pct_of_salary=cfg.lijfrente.contribution_pct_of_salary,
-                    salary_growth_rate=cfg.income_growth.late_career_growth,
-                    salary_at_start=person.salary,
-                    box3_cash=0.0,
-                    box3_investments=cfg.investments.current_balance,
+                    box3_exemption=cfg.simulation.box3_exemption,
+                    inflation_rate=cfg.simulation.inflation_rate,
                 )
                 _save_accumulation_charts(
                     current_age=person.age,
                     retirement_age=r["retirement_age"],
                     results_dir=scenario_results_dir,
-                    accumulation=scenario_accumulation,
+                    accumulation=build_accumulation_params(cfg, person, r["retirement_age"]),
                     scenario_name=r["name"],
                     box3_exemption=cfg.simulation.box3_exemption,
                     box3_rate=cfg.simulation.box3_rate,
@@ -945,6 +913,7 @@ def run(cfg_path: str = "config.yaml") -> None:
                     stock_allocation=cfg.investments.stock_allocation,
                     initial_portfolio=total_portfolio,
                     initial_lijfrente=cfg.lijfrente.current_balance,
+                    inflation_rate=cfg.simulation.inflation_rate,
                 )
 
     if scenario_results_dir:
@@ -995,10 +964,6 @@ async def run_async(cfg_path: str = "config.yaml") -> None:
         aow, pensioen, lijfrente, n_iter, retirement_age, life_expectancy, aow_age,
         accumulation=None
     )
-
-    total_portfolio = cfg.investments.current_balance + cfg.lijfrente.current_balance
-    if pensioen.products:
-        total_portfolio += pensioen.products[0].current_balance
 
     result = await sim.simulate_async(
         retirement_age=retirement_age,
