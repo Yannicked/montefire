@@ -9,7 +9,35 @@ from utils import (
     KELE_LIJFRENTE_AFKOOP_2026,
     REVISIERENTE_PENALTY,
     TIJDELIJKE_CAP_2026,
+    TAX_BRACKETS_2026_PRE_AOW,
+    TAX_BRACKETS_2026_POST_AOW,
+    ZVW_RATE,
 )
+
+
+def calculate_income_tax(gross_income: float, aow_age: int, current_age: int) -> float:
+    """
+    Calculate income tax on lijfrente payout.
+    Uses pre-AOW brackets if current_age < aow_age, else post-AOW brackets.
+    """
+    taxable = max(0.0, gross_income - AOW_FRANCHISE_2026)
+    brackets = TAX_BRACKETS_2026_PRE_AOW if current_age < aow_age else TAX_BRACKETS_2026_POST_AOW
+
+    tax = 0.0
+    remaining = taxable
+    prev_limit = 0.0
+
+    for limit, rate in brackets:
+        if remaining <= 0:
+            break
+        bracket_size = limit - prev_limit
+        taxable_in_bracket = min(remaining, bracket_size)
+        tax += taxable_in_bracket * rate
+        remaining -= taxable_in_bracket
+        prev_limit = limit
+
+    zvw = gross_income * ZVW_RATE if current_age < aow_age else 0.0
+    return tax + zvw
 
 
 class LijfrenteType(Enum):
@@ -55,7 +83,7 @@ class LijfrenteProduct:
             balance = balance * (1 + self.growth_rate) + self.contribution_per_year
         return balance
 
-    def get_payout(self, pot_value: float, aow_age: int) -> tuple[float, float]:
+    def get_payout(self, pot_value: float, aow_age: int, current_age: int | None = None) -> tuple[float, float]:
         match self.payout_option:
             case PayoutOption.TIJDELIJKE:
                 duration = max(self.payout_duration, 5)
@@ -65,8 +93,12 @@ class LijfrenteProduct:
                 return (annual, duration)
             case PayoutOption.LEVENSLANG:
                 duration = max(20 + max(0, aow_age - self.payout_start_age), 20)
-                annual = pot_value / duration
-                return (annual, duration)
+                gross_annual = pot_value / duration
+                if current_age is not None:
+                    tax = calculate_income_tax(gross_annual, aow_age, current_age)
+                    net_annual = gross_annual - tax
+                    return (net_annual, duration)
+                return (gross_annual, duration)
             case PayoutOption.AFKOOP:
                 if pot_value <= KELE_LIJFRENTE_AFKOOP_2026:
                     return (pot_value, 0.0)

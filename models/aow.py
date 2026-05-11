@@ -47,7 +47,11 @@ class AOWCalculator:
         return benefit * current_accrual
 
     def get_aow_at_age(
-        self, age: int, partner_age: int | None = None, has_partner: bool = False
+        self,
+        age: int,
+        partner_age: int | None = None,
+        has_partner: bool = False,
+        index_from_age: int | None = None,
     ) -> float:
         years, months = self.aow_age
         if age < years:
@@ -56,7 +60,8 @@ class AOWCalculator:
         benefit = self.aow_benefit_partner if has_partner else self.aow_benefit_single
         accrual = min(self.residence_years, 50) * 0.02
 
-        years_of_indexation = max(0, age - years)
+        base_year = index_from_age if index_from_age is not None else years
+        years_of_indexation = max(0, age - base_year)
         indexed_benefit = benefit * (1 + self.indexation_rate) ** years_of_indexation
 
         return indexed_benefit * accrual
