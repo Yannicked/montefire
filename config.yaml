@@ -1,0 +1,80 @@
+person:
+  age: 35
+  salary: 75000
+  savings: 50000
+  pension_accrual_rate: 0.025
+  current_pension: 100000
+  residence_years: 30
+  career_stage: mid_career
+
+household:
+  partner_age: 34
+  combined_income: true
+  fiscal_partner: true
+  allocation_strategy: optimal
+  children: 0
+
+income_growth:
+  early_career_years: 10
+  early_career_growth: 0.06
+  mid_career_growth: 0.04
+  late_career_growth: 0.02
+
+pension:
+  factor_a_per_year: 5000
+  aow_franchise: 17500
+  expected_indexation: 0.8
+
+lijfrente:
+  current_balance: 25000
+  contribution_per_year: 5000
+  reserveringsruimte: 50000
+  growth_rate: 0.07  # Growth rate for the lijfrente pot (defaults to stock_return_mean)
+  payout_option: levenslang
+
+aow:
+  birth_year: 1990
+  residence_years: 30
+
+house:
+  mortgage: 250000
+  woz: 350000
+  origination_year: 2015
+  interest_rate: 0.035
+  remaining_term: 30
+  amortization: annuitair
+  eigenwoningforfait_rate: 0.0035
+  hra_max_deduction_rate: 0.3748
+
+investments:
+  current_balance: 300000
+  stock_allocation: 0.7
+  fund: meesman_world
+  hedged: false
+  stock_return_mean: 0.07
+  stock_return_vol: 0.15
+  bond_return_mean: 0.03
+  bond_return_vol: 0.05
+  stock_bond_correlation: 0.0
+
+simulation:
+  mode: stochastic
+  n_iterations: 10000
+  stock_bond_correlation: 0.0
+  stock_inflation_correlation: -0.2
+  return_distribution: lognormal
+
+retirement:
+  retirement_age: 62
+  life_expectancy: 92
+  target_spending: 25000
+  spending_model: guardrails
+  guardrails:
+    floor: 0.8
+    ceiling: 1.2
+    max_change: 0.1
+
+success_metric:
+  primary: strict
+  bequest_target: 0
+  cvar_level: 0.05

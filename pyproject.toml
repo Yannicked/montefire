@@ -1,0 +1,52 @@
+[project]
+name = "pensioencalc"
+version = "0.1.0"
+description = "Dutch Pension Early Retirement Calculator"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "numpy>=2.0",
+    "pandas>=2.0",
+    "pyyaml>=6.0.3",
+    "scipy>=1.15",
+]
+
+[project.optional-dependencies]
+dev = [
+    "ruff>=0.9",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "hypothesis>=6.100",
+    "mypy>=1.14",
+]
+api = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.34",
+    "pydantic>=2.10",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["."]
+
+[tool.ruff]
+target-version = "py314"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.hypothesis]
+profile = "ci"
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.152.4",
+    "pytest>=9.0.3",
+    "ruff>=0.15.12",
+    "sphinx>=9.1.0",
+    "sphinx-rtd-theme>=3.1.0",
+    "matplotlib>=3.10",
+]
