@@ -23,6 +23,7 @@ from monte_carlo import (
     SimulationParams,
     IncomeStreams,
     AccumulationPhaseParams,
+    SpendingAnalysisResult,
 )
 from data.market_data import HistoricalReturns
 from analysis.metrics import aggregate_simulation_result
@@ -114,6 +115,13 @@ class GuardrailsConfig(BaseModel):
     max_change: float = 0.1
 
 
+class SpendingAnalysisConfig(BaseModel):
+    min_spending: float = 10000
+    max_spending: float = 100000
+    n_levels: int = 50
+    target_success_rate: float = 0.95
+
+
 class SimulationConfig(BaseModel):
     mode: Literal["stochastic", "historical", "both"] = "stochastic"
     n_iterations: int = 1000
@@ -129,7 +137,8 @@ class RetirementConfig(BaseModel):
     retirement_age: int = 65
     life_expectancy: int = 92
     target_spending: float = 30000.0
-    spending_model: Literal["guardrails", "fixed", "variable"] = "guardrails"
+    spending_model: Literal["guardrails", "fixed", "variable", "analysis"] = "guardrails"
+    spending_analysis: SpendingAnalysisConfig = Field(default_factory=SpendingAnalysisConfig)
     guardrails: GuardrailsConfig = Field(default_factory=GuardrailsConfig)
 
 
@@ -707,6 +716,59 @@ def _save_accumulation_charts(
     print(f"  Saved chart: {out / f'accumulation_{scenario_name}.png'}")
 
 
+def _save_spending_analysis_chart(
+    analysis: SpendingAnalysisResult,
+    results_dir: str,
+    scenario_name: str = "default",
+) -> None:
+    if not _HAS_MATPLOTLIB:
+        return
+    out = Path(results_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    spending_k = analysis.spending_levels / 1000
+
+    fig, axes = plt.subplots(1, 2, figsize=(16, 6))
+
+    ax = axes[0]
+    ax.plot(spending_k, analysis.success_rates * 100, color="steelblue", linewidth=2)
+    ax.axhline(analysis.target_success_rate * 100, color="green", linestyle="--", alpha=0.7, label=f"Target {analysis.target_success_rate:.0%}")
+    idx_95 = np.argmin(np.abs(analysis.success_rates - 0.95))
+    idx_90 = np.argmin(np.abs(analysis.success_rates - 0.90))
+    idx_80 = np.argmin(np.abs(analysis.success_rates - 0.80))
+    ax.scatter([spending_k[idx_95]], [analysis.success_rates[idx_95] * 100], color="green", s=100, zorder=5)
+    ax.scatter([spending_k[idx_90]], [analysis.success_rates[idx_90] * 100], color="orange", s=100, zorder=5)
+    ax.scatter([spending_k[idx_80]], [analysis.success_rates[idx_80] * 100], color="red", s=100, zorder=5)
+    ax.annotate(f"95%: €{analysis.spending_levels[idx_95]/1000:.0f}k", xy=(spending_k[idx_95], analysis.success_rates[idx_95] * 100), xytext=(5, 10), textcoords="offset points", fontsize=8)
+    ax.annotate(f"90%: €{analysis.spending_levels[idx_90]/1000:.0f}k", xy=(spending_k[idx_90], analysis.success_rates[idx_90] * 100), xytext=(5, -15), textcoords="offset points", fontsize=8)
+    ax.annotate(f"80%: €{analysis.spending_levels[idx_80]/1000:.0f}k", xy=(spending_k[idx_80], analysis.success_rates[idx_80] * 100), xytext=(5, 10), textcoords="offset points", fontsize=8)
+    ax.set_xlabel("Annual Spending (EUR thousands)")
+    ax.set_ylabel("Success Rate (%)")
+    ax.set_title("Success Rate by Spending Level")
+    ax.set_ylim(0, 105)
+    ax.legend()
+    ax.grid(alpha=0.3)
+
+    ax = axes[1]
+    ax_twin = ax.twinx()
+    ax.plot(spending_k, analysis.median_terminal_wealths / 1000, color="blue", linewidth=2, label="Median Terminal Wealth")
+    ax_twin.plot(spending_k, analysis.ruin_ages_median, color="red", linewidth=2, linestyle="--", label="Median Ruin Age")
+    ax.set_xlabel("Annual Spending (EUR thousands)")
+    ax.set_ylabel("Median Terminal Wealth (EUR thousands)", color="blue")
+    ax_twin.set_ylabel("Median Ruin Age", color="red")
+    ax.set_title("Terminal Wealth & Ruin Age by Spending")
+    ax.grid(alpha=0.3)
+    lines1, labels1 = ax.get_legend_handles_labels()
+    lines2, labels2 = ax_twin.get_legend_handles_labels()
+    ax.legend(lines1 + lines2, labels1 + labels2, loc="upper right")
+
+    fig.suptitle(f"Spending Analysis: {scenario_name}", fontsize=14, fontweight="bold")
+    fig.tight_layout()
+    fig.savefig(out / f"spending_analysis_{scenario_name}.png", dpi=150)
+    plt.close(fig)
+    print(f"  Saved chart: {out / f'spending_analysis_{scenario_name}.png'}")
+
+
 def run(cfg_path: str = "config.yaml") -> None:
     cfg = Config.from_yaml(cfg_path)
     person = build_person(cfg)
@@ -752,6 +814,37 @@ def run(cfg_path: str = "config.yaml") -> None:
     total_portfolio = cfg.investments.current_balance + cfg.lijfrente.current_balance
     if pensioen.products:
         total_portfolio += pensioen.products[0].current_balance
+
+    if cfg.retirement.spending_model == "analysis":
+        analysis = sim.run_spending_analysis(
+            retirement_age=retirement_age,
+            life_expectancy=life_expectancy,
+            min_spending=cfg.retirement.spending_analysis.min_spending,
+            max_spending=cfg.retirement.spending_analysis.max_spending,
+            n_levels=cfg.retirement.spending_analysis.n_levels,
+            initial_portfolio=total_portfolio,
+            income_streams=income_streams,
+            accumulation=accumulation,
+            target_success_rate=cfg.retirement.spending_analysis.target_success_rate,
+        )
+
+        idx_95 = np.argmin(np.abs(analysis.success_rates - 0.95))
+        idx_90 = np.argmin(np.abs(analysis.success_rates - 0.90))
+        idx_80 = np.argmin(np.abs(analysis.success_rates - 0.80))
+        idx_target = np.argmin(np.abs(analysis.success_rates - cfg.retirement.spending_analysis.target_success_rate))
+
+        print(f"\n=== Spending Analysis (Mode: {cfg.retirement.spending_model}) ===")
+        print(f"Retirement age: {retirement_age}, Life expectancy: {life_expectancy}")
+        print(f"\nSustainable spending levels:")
+        print(f"  95% success rate: €{analysis.spending_levels[idx_95]:,.0f}/year")
+        print(f"  90% success rate: €{analysis.spending_levels[idx_90]:,.0f}/year")
+        print(f"  80% success rate: €{analysis.spending_levels[idx_80]:,.0f}/year")
+        print(f"  {cfg.retirement.spending_analysis.target_success_rate:.0%} success rate: €{analysis.spending_levels[idx_target]:,.0f}/year")
+
+        scenario_results_dir = cfg.scenarios.results_dir
+        if scenario_results_dir:
+            _save_spending_analysis_chart(analysis, scenario_results_dir, "default")
+        return
 
     result = sim.run_with_accumulation(
         retirement_age=retirement_age,

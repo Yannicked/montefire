@@ -87,6 +87,17 @@ class SimulationResult:
 
 
 @dataclass
+class SpendingAnalysisResult:
+    spending_levels: np.ndarray
+    success_rates: np.ndarray
+    median_terminal_wealths: np.ndarray
+    cvar_5pct: np.ndarray
+    cvar_10pct: np.ndarray
+    ruin_ages_median: np.ndarray
+    target_success_rate: float
+
+
+@dataclass
 class HistoricalSimResult:
     success_rate: float
     n_periods: int
@@ -495,6 +506,57 @@ class MonteCarloSimulator:
     async def simulate_async(self, **kwargs) -> SimulationResult:
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, lambda: self.run(**kwargs))
+
+    def run_spending_analysis(
+        self,
+        retirement_age: int,
+        life_expectancy: int,
+        min_spending: float = 10000,
+        max_spending: float = 100000,
+        n_levels: int = 50,
+        initial_portfolio: float = 0.0,
+        income_streams: IncomeStreams | None = None,
+        accumulation: AccumulationPhaseParams | None = None,
+        target_success_rate: float = 0.95,
+    ) -> SpendingAnalysisResult:
+        spending_levels = np.linspace(min_spending, max_spending, n_levels)
+        n = len(spending_levels)
+        success_rates = np.zeros(n)
+        median_terminals = np.zeros(n)
+        cvar_5pct = np.zeros(n)
+        cvar_10pct = np.zeros(n)
+        ruin_ages = np.zeros(n)
+
+        for i, spending in enumerate(spending_levels):
+            result = self.run_with_accumulation(
+                retirement_age=retirement_age,
+                life_expectancy=life_expectancy,
+                annual_spending=spending,
+                initial_portfolio=initial_portfolio,
+                income_streams=income_streams,
+                accumulation=accumulation,
+            )
+            success_rates[i] = result.success_rate
+            median_terminals[i] = result.median_terminal_wealth
+            cvar_5pct[i] = result.cvar_shortfall_5pct
+
+            shortfalls_10 = -result.portfolio_paths[:, -1][result.portfolio_paths[:, -1] < 0] if np.any(result.portfolio_paths[:, -1] < 0) else np.array([0])
+            cvar_10pct[i] = np.mean(shortfalls_10) if len(shortfalls_10) > 0 else 0
+
+            if result.time_to_ruin_percentiles:
+                ruin_ages[i] = result.time_to_ruin_percentiles.get("p50", life_expectancy)
+            else:
+                ruin_ages[i] = life_expectancy
+
+        return SpendingAnalysisResult(
+            spending_levels=spending_levels,
+            success_rates=success_rates,
+            median_terminal_wealths=median_terminals,
+            cvar_5pct=cvar_5pct,
+            cvar_10pct=cvar_10pct,
+            ruin_ages_median=ruin_ages,
+            target_success_rate=target_success_rate,
+        )
 
     def run_historical(
         self,
