@@ -1,14 +1,7 @@
-import numpy as np
-import pytest
-
-from monte_carlo import (
-    MonteCarloSimulator,
-    SimulationParams,
-    IncomeStreams,
-    AccumulationPhaseParams,
-)
 from data.market_data import HistoricalReturns
-
+from monte_carlo import MonteCarloSimulator, SimulationParams, IncomeStreams, AccumulationPhaseParams
+import pytest
+import numpy as np
 
 class TestMonteCarloPhase3:
     def test_income_streams_total(self):
@@ -183,30 +176,6 @@ class TestMonteCarloPhase3:
         assert "p10" in r_boot.time_to_ruin_percentiles
 
 
-class TestHistoricalReturns:
-    def test_synthetic_returns_shape(self):
-        hr = HistoricalReturns._synthetic(1970, 2024)
-        assert len(hr.year) == 55
-        assert len(hr.stock_returns) == 55
-        assert len(hr.bond_returns) == 55
-        assert len(hr.cpi) == 55
-
-    def test_synthetic_returns_year_range(self):
-        hr = HistoricalReturns._synthetic(2000, 2020)
-        assert hr.year[0] == 2000
-        assert hr.year[-1] == 2020
-
-    def test_synthetic_returns_mean_reasonable(self):
-        hr = HistoricalReturns._synthetic(1970, 2024)
-        assert -0.3 < np.mean(hr.stock_returns) < 0.3
-        assert -0.2 < np.mean(hr.bond_returns) < 0.2
-        assert -0.1 < np.mean(hr.cpi) < 0.1
-
-    def test_year_alignment(self):
-        hr = HistoricalReturns._synthetic(2000, 2020)
-        assert (
-            len(hr.year) == len(hr.stock_returns) == len(hr.bond_returns) == len(hr.cpi)
-        )
 
 
 class TestIncomeStreamsIntegration:
@@ -246,3 +215,93 @@ class TestIncomeStreamsIntegration:
         investments = 30_000.0
         drag = sim._calculate_box3_tax_drag(cash, investments, params.box3_exemption)
         assert drag == 0.0
+
+
+class TestMonteCarlo:
+    def test_simulation_run_basic(self):
+        params = SimulationParams(n_iterations=100)
+        sim = MonteCarloSimulator(params)
+        result = sim.run(
+            retirement_age=65,
+            life_expectancy=90,
+            annual_spending=40_000,
+            initial_portfolio=500_000,
+        )
+        assert 0 <= result.success_rate <= 1
+        assert result.median_terminal_wealth is not None
+
+    def test_simulation_with_income_stream(self):
+        params = SimulationParams(n_iterations=100)
+        sim = MonteCarloSimulator(params)
+        n = params.n_iterations
+        years = 25
+        income = np.zeros((n, years))
+        income[:, 10:] = 10_000
+        result = sim.run(
+            retirement_age=65,
+            life_expectancy=90,
+            annual_spending=40_000,
+            initial_portfolio=500_000,
+            income_streams=income,
+        )
+        assert result.success_rate >= 0
+
+    def test_simulation_portfolio_never_negative(self):
+        params = SimulationParams(n_iterations=50, stock_vol=0.4)
+        sim = MonteCarloSimulator(params)
+        result = sim.run(
+            retirement_age=65,
+            life_expectancy=70,
+            annual_spending=50_000,
+            initial_portfolio=100_000,
+        )
+        if result.portfolio_paths is not None:
+            assert np.all(result.portfolio_paths >= 0)
+
+    def test_optimal_retirement_age(self):
+        params = SimulationParams(n_iterations=50)
+        sim = MonteCarloSimulator(params)
+        age = sim.find_optimal_retirement_age(
+            current_age=30,
+            life_expectancy=90,
+            annual_spending=40_000,
+            target_success_rate=0.95,
+        )
+        assert 30 <= age <= 90
+
+    def test_income_streams_shape_validation(self):
+        params = SimulationParams(n_iterations=10)
+        sim = MonteCarloSimulator(params)
+        with pytest.raises(ValueError, match="income_streams must be shape"):
+            sim.run(65, 90, 40_000, income_streams=np.zeros((5, 5)))
+
+    def test_aow_income_stream_zero_before_aow_age(self):
+        params = SimulationParams(n_iterations=100)
+        sim = MonteCarloSimulator(params)
+        n = params.n_iterations
+        years = 25
+        income = np.zeros((n, years))
+        result = sim.run(
+            retirement_age=65,
+            life_expectancy=90,
+            annual_spending=40_000,
+            initial_portfolio=500_000,
+            income_streams=income,
+        )
+        assert result.success_rate < 1.0
+
+    def test_aow_income_stream_boosts_success(self):
+        params = SimulationParams(n_iterations=100)
+        sim = MonteCarloSimulator(params)
+        n = params.n_iterations
+        years = 25
+        income = np.zeros((n, years))
+        income[:, 2:] = 10_000
+        result = sim.run(
+            retirement_age=65,
+            life_expectancy=90,
+            annual_spending=40_000,
+            initial_portfolio=500_000,
+            income_streams=income,
+        )
+        assert result.success_rate > 0

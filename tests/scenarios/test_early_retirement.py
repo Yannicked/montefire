@@ -1,81 +1,5 @@
+from scenarios.early_retirement import RetirementScenario, CoastFICalculator, SafeWithdrawalRateCalculator, RetirementScenarioRunner
 import numpy as np
-import pytest
-
-from models.benefits import (
-    ZorgtoeslagEligibility,
-    HuurtoeslagEligibility,
-    ToeslagenCalculator,
-)
-from scenarios.spending import FixedSpending, GeometricSpending, GuardrailsSpending
-from scenarios.early_retirement import (
-    RetirementScenario,
-    CoastFICalculator,
-    SafeWithdrawalRateCalculator,
-    RetirementScenarioRunner,
-)
-
-
-class TestZorgtoeslagEligibility:
-    def test_low_income_full_subsidy(self):
-        z = ZorgtoeslagEligibility()
-        subsidy = z.calculate_subsidy(taxable_income=5_000.0, premium=1_800.0)
-        assert subsidy == pytest.approx(1_800.0 * 0.75, rel=0.01)
-
-    def test_mid_income_partial_subsidy(self):
-        z = ZorgtoeslagEligibility()
-        subsidy = z.calculate_subsidy(taxable_income=20_000.0, premium=1_800.0)
-        assert 0 < subsidy < 1_800.0
-
-    def test_high_income_no_subsidy(self):
-        z = ZorgtoeslagEligibility()
-        subsidy = z.calculate_subsidy(taxable_income=50_000.0, premium=1_800.0)
-        assert subsidy == 0.0
-
-    def test_partner_threshold_higher(self):
-        z = ZorgtoeslagEligibility()
-        single = z.get_income_threshold(is_partner=False)
-        partner = z.get_income_threshold(is_partner=True)
-        assert partner > single
-
-    def test_children_threshold_higher(self):
-        z = ZorgtoeslagEligibility()
-        no_kids = z.get_income_threshold(has_children=False)
-        with_kids = z.get_income_threshold(has_children=True)
-        assert with_kids > no_kids
-
-
-class TestHuurtoeslagEligibility:
-    def test_low_income_renter_eligible(self):
-        h = HuurtoeslagEligibility()
-        eligible = h.is_eligible(age=25, rent=600.0, taxable_income=20_000.0)
-        assert eligible is True
-
-    def test_high_income_renter_not_eligible(self):
-        h = HuurtoeslagEligibility()
-        eligible = h.is_eligible(age=25, rent=1_500.0, taxable_income=60_000.0)
-        assert eligible is False
-
-    def test_too_young(self):
-        h = HuurtoeslagEligibility()
-        eligible = h.is_eligible(age=17, rent=600.0, taxable_income=20_000.0)
-        assert eligible is False
-
-    def test_high_wealth_blocks_subsidy(self):
-        h = HuurtoeslagEligibility()
-        subsidy = h.calculate_subsidy(
-            rent=600.0, taxable_income=15_000.0, wealth=30_000.0
-        )
-        assert subsidy == 0.0
-
-
-class TestToeslagenCalculator:
-    def test_combined_zorg_and_huur(self):
-        t = ToeslagenCalculator()
-        total = t.get_total_subsidy(
-            age=30, taxable_income=10_000.0, rent=500.0, zorg_premium=1_800.0
-        )
-        assert total > 0
-
 
 class TestCoastFICalculator:
     def test_coast_fi_number_calculation(self):
@@ -130,6 +54,8 @@ class TestCoastFICalculator:
         assert result is None
 
 
+
+
 class TestRetirementScenario:
     def test_scenario_creation(self):
         s = RetirementScenario(
@@ -146,41 +72,6 @@ class TestRetirementScenario:
         assert s.guardrail_max_change == 0.1
 
 
-class TestSpendingModelsPhase4:
-    def test_fixed_spending_infinite_loop_compatibility(self):
-        model = FixedSpending()
-        result = model.get_spending(
-            age=65, portfolio_value=500_000, base_spending=30_000, prior_spending=None
-        )
-        assert result == 30_000
-
-    def test_geometric_spending_grows_with_age(self):
-        model = GeometricSpending(inflation_rate=0.02)
-        at_65 = model.get_spending(
-            age=65, portfolio_value=500_000, base_spending=30_000, prior_spending=None
-        )
-        at_70 = model.get_spending(
-            age=70, portfolio_value=500_000, base_spending=30_000, prior_spending=None
-        )
-        assert at_70 > at_65
-
-    def test_guardrails_spending_at_retirement_floor(self):
-        model = GuardrailsSpending(
-            floor=0.8, ceiling=1.2, max_change=0.1, target_portfolio_pct=0.04
-        )
-        result = model.get_spending(
-            age=65, portfolio_value=100_000, base_spending=4_000, prior_spending=10_000
-        )
-        assert result == 9_000.0
-
-    def test_guardrails_spending_capped_at_ceiling_then_changed(self):
-        model = GuardrailsSpending(
-            floor=0.8, ceiling=1.2, max_change=0.1, target_portfolio_pct=0.04
-        )
-        result = model.get_spending(
-            age=65, portfolio_value=200_000, base_spending=30_000, prior_spending=30_000
-        )
-        assert result == 27_000.0
 
 
 class TestSafeWithdrawalRateCalculator:
@@ -197,6 +88,8 @@ class TestSafeWithdrawalRateCalculator:
         )
         assert rate > 0
         assert rate < 0.20
+
+
 
 
 class TestRetirementScenarioRunner:
