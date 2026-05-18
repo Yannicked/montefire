@@ -246,9 +246,8 @@ class MonteCarloSimulator:
                     contrib += accumulation.employer_pension_contribution
                     contrib += accumulation.lijfrente_contribution
 
-                box3_taxable = np.maximum(portfolio[:, t] - params.box3_exemption, 0)
                 actual_return = stock_ret * params.stock_allocation + bond_ret * (1 - params.stock_allocation)
-                box3_drag = box3_taxable * actual_return * params.box3_rate
+                box3_drag = self._calculate_box3_tax_drag(0.0, portfolio[:, t], params.box3_exemption, actual_return=actual_return)
                 contrib = contrib - np.maximum(box3_drag, 0)
 
             income = np.zeros(n)
@@ -278,9 +277,8 @@ class MonteCarloSimulator:
 
             box3_drag_retirement = 0.0
             if t >= accumulation_years:
-                box3_taxable = np.maximum(portfolio[:, t] - params.box3_exemption, 0)
                 actual_return = stock_ret * params.stock_allocation + bond_ret * (1 - params.stock_allocation)
-                box3_drag_retirement = box3_taxable * actual_return * params.box3_rate
+                box3_drag_retirement = self._calculate_box3_tax_drag(0.0, portfolio[:, t], params.box3_exemption, actual_return=actual_return)
                 box3_drag_retirement = np.maximum(box3_drag_retirement, 0)
 
             portfolio[:, t + 1] = (
@@ -328,10 +326,25 @@ class MonteCarloSimulator:
         )
 
     def _calculate_box3_tax_drag(
-        self, cash: float, investments: float, exemption: float
+        self, cash: float, investments: float, exemption: float, actual_return: float | np.ndarray = None
     ) -> float | np.ndarray:
         params = self.params
         total = cash + investments
+
+        if actual_return is not None:
+            if np.isscalar(total):
+                if total == 0.0:
+                    return 0.0
+                taxable = max(0.0, total - exemption)
+                if taxable == 0.0:
+                    return 0.0
+                return taxable * actual_return * params.box3_rate
+            else:
+                taxable = np.maximum(0.0, total - exemption)
+                if np.all(taxable == 0.0):
+                    return 0.0
+                return taxable * actual_return * params.box3_rate
+
         if np.isscalar(total):
             if total == 0.0:
                 return 0.0

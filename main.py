@@ -262,27 +262,6 @@ def build_accumulation_params(
     )
 
 
-def _compute_retirement_tax_series(
-    gross_income: np.ndarray,
-    ret_portfolios: np.ndarray,
-    inc_ret_ages: np.ndarray,
-    aow_age: int,
-    box3_exemption_series: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
-    n = len(gross_income)
-    income_tax = np.zeros(n)
-    box3_tax = np.zeros(n)
-    for i, age in enumerate(inc_ret_ages):
-        income_tax[i] = calculate_income_tax(gross_income[i], aow_age, age)
-    for i, age in enumerate(inc_ret_ages):
-        port_val = np.median(ret_portfolios[:, i])
-        exemption = box3_exemption_series[i] if i < len(box3_exemption_series) else box3_exemption_series[-1]
-        if port_val > exemption:
-            taxable = port_val - exemption
-            box3_tax[i] = taxable * BOX3_FICTITIOUS_RETURN_INVESTMENTS * BOX3_RATE
-    return income_tax, box3_tax
-
-
 def _compute_stream_components(
     income_streams: IncomeStreams,
     inc_years: int,
@@ -302,6 +281,7 @@ def _compute_retirement_tax_series(
     inc_ret_ages: np.ndarray,
     aow_age: int,
     box3_exemption_series: np.ndarray,
+    expected_return: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     n = len(gross_income)
     income_tax = np.zeros(n)
@@ -313,7 +293,10 @@ def _compute_retirement_tax_series(
         exemption = box3_exemption_series[i] if i < len(box3_exemption_series) else box3_exemption_series[-1]
         if port_val > exemption:
             taxable = port_val - exemption
-            box3_tax[i] = taxable * BOX3_FICTITIOUS_RETURN_INVESTMENTS * BOX3_RATE
+            if expected_return is not None:
+                box3_tax[i] = taxable * expected_return * BOX3_RATE
+            else:
+                box3_tax[i] = taxable * BOX3_FICTITIOUS_RETURN_INVESTMENTS * BOX3_RATE
     return income_tax, box3_tax
 
 
@@ -408,6 +391,7 @@ def _save_charts(
     scenario_name: str = "default",
     box3_exemption: float = 59_357.0,
     inflation_rate: float = 0.025,
+    expected_return: float = 0.0,
 ) -> None:
     if not _HAS_MATPLOTLIB or portfolio_paths is None:
         return
@@ -513,7 +497,7 @@ def _save_charts(
             (axes[1, 2], True, "Income Streams (Median)"),
         ]:
             aow_vals, pen_vals, lijf_vals, gross = _compute_stream_components(income_streams, inc_years, use_median)
-            income_tax, box3_tax = _compute_retirement_tax_series(gross, ret_portfolios, inc_ret_ages, aow_age_val, box3_exemption_series)
+            income_tax, box3_tax = _compute_retirement_tax_series(gross, ret_portfolios, inc_ret_ages, aow_age_val, box3_exemption_series, expected_return=expected_return)
             net_income = gross - income_tax - box3_tax
             portfolio_withdrawal = np.maximum(target_spending_arr - net_income, 0)
             _plot_income_streams_subplot(ax, inc_ret_ages, aow_vals, pen_vals, lijf_vals, income_tax, box3_tax, target_spending_arr, net_income, portfolio_withdrawal)
@@ -566,6 +550,7 @@ def _save_accumulation_charts(
     initial_portfolio: float = 0.0,
     initial_lijfrente: float = 0.0,
     inflation_rate: float = 0.025,
+    expected_return: float | None = None,
 ) -> None:
     if not _HAS_MATPLOTLIB:
         return
@@ -598,7 +583,8 @@ def _save_accumulation_charts(
 
     gross_contrib = personal_inv + employer_pens + lijfrente
 
-    expected_return = stock_allocation * 0.07 + (1 - stock_allocation) * 0.03
+    if expected_return is None:
+        expected_return = stock_allocation * 0.07 + (1 - stock_allocation) * 0.03
 
     inv_portfolio_vals = np.zeros(len(t_values))
     inv_portfolio_no_box3 = np.zeros(len(t_values))
@@ -624,12 +610,10 @@ def _save_accumulation_charts(
 
         inv_box3_taxable = max(0, inv_portfolio_vals[t-1] - box3_exemption * (1 + inflation_rate) ** t)
         if inv_box3_taxable > 0:
-            exemption_now = box3_exemption * (1 + inflation_rate) ** t
-            inv_weighted_return = (
-                min(inv_portfolio_vals[t-1], exemption_now) * box3_fictitious_return_cash +
-                max(0, inv_portfolio_vals[t-1] - exemption_now) * box3_fictitious_return_investments
-            ) / inv_portfolio_vals[t-1]
-            inv_box3_drag = inv_box3_taxable * inv_weighted_return * box3_rate
+            if expected_return is not None:
+                inv_box3_drag = inv_box3_taxable * expected_return * box3_rate
+            else:
+                inv_box3_drag = inv_box3_taxable * (stock_allocation * 0.07 + (1 - stock_allocation) * 0.03) * box3_rate
         else:
             inv_box3_drag = 0
 
@@ -905,6 +889,7 @@ def run(cfg_path: str = "config.yaml") -> None:
             scenario_name="default",
             box3_exemption=cfg.simulation.box3_exemption,
             inflation_rate=cfg.simulation.inflation_rate,
+            expected_return=cfg.investments.stock_return_mean * cfg.investments.stock_allocation + cfg.investments.bond_return_mean * (1 - cfg.investments.stock_allocation)
         )
         _save_accumulation_charts(
             current_age=person.age,
@@ -920,6 +905,7 @@ def run(cfg_path: str = "config.yaml") -> None:
             initial_portfolio=total_portfolio,
             initial_lijfrente=cfg.lijfrente.current_balance,
             inflation_rate=cfg.simulation.inflation_rate,
+            expected_return=cfg.investments.stock_return_mean * cfg.investments.stock_allocation + cfg.investments.bond_return_mean * (1 - cfg.investments.stock_allocation)
         )
 
     mode = cfg.simulation.mode
@@ -992,6 +978,7 @@ def run(cfg_path: str = "config.yaml") -> None:
                     scenario_name=r["name"],
                     box3_exemption=cfg.simulation.box3_exemption,
                     inflation_rate=cfg.simulation.inflation_rate,
+                    expected_return=cfg.investments.stock_return_mean * cfg.investments.stock_allocation + cfg.investments.bond_return_mean * (1 - cfg.investments.stock_allocation)
                 )
                 _save_accumulation_charts(
                     current_age=person.age,
@@ -1007,6 +994,7 @@ def run(cfg_path: str = "config.yaml") -> None:
                     initial_portfolio=total_portfolio,
                     initial_lijfrente=cfg.lijfrente.current_balance,
                     inflation_rate=cfg.simulation.inflation_rate,
+                    expected_return=cfg.investments.stock_return_mean * cfg.investments.stock_allocation + cfg.investments.bond_return_mean * (1 - cfg.investments.stock_allocation)
                 )
 
     if scenario_results_dir:
